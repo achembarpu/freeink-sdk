@@ -60,6 +60,8 @@ class SDCardManager {
   FsFile open(const char* path, const oflag_t oflag = O_RDONLY) { return vol().open(path, oflag); }
   bool mkdir(const char* path, const bool pFlag = true) { return vol().mkdir(path, pFlag); }
   bool exists(const char* path) { return vol().exists(path); }
+  // 12/16/32 for FAT, 64 for exFAT, zero if no volume is mounted.
+  uint8_t filesystemType() { return vol().fatType(); }
   bool remove(const char* path) { return vol().remove(path); }
   bool rmdir(const char* path) { return vol().rmdir(path); }
   bool rename(const char* path, const char* newPath) { return vol().rename(path, newPath); }

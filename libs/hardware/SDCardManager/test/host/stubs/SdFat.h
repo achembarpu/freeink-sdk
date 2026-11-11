@@ -60,6 +60,7 @@ class FsFile {
 
 class FsVolume {
  public:
+  uint8_t fatType() const { return 32; }
   FsFile open(const char*, oflag_t = O_RDONLY) { return FsFile(!fakeSd::openFails); }
   bool exists(const char*) const { return false; }
   bool mkdir(const char*, bool = true) { return true; }
