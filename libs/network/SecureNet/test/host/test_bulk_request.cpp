@@ -98,8 +98,8 @@ int main() {
     http.GET([](const uint8_t*, size_t) { return false; });
     assert(reservations == 1 && !http.responseComplete() && liveReservations == 0);
   }
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc",
-         "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\n\r\ndef"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 6\r\n\r\nabc",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\n\r\ndef"});
   std::string body;
   freeink::FetchSink sink;
   sink.write = [&](const uint8_t* data, size_t size) {

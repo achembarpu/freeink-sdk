@@ -25,6 +25,8 @@ struct FetchOptions {
   // Bytes the sink already holds from an earlier transfer; the first request
   // asks for the rest.
   size_t startOffset = 0;
+  // Strong ETag for bytes already held by the sink; never a weak validator.
+  std::string validator;
   // Step followed https redirect targets down to http. For payloads that are
   // already content-encrypted, this skips a second TLS session and its record
   // buffer on low-heap boards; only the URL token loses transport security.
@@ -39,6 +41,8 @@ struct FetchSink {
   std::function<bool()> rewind;
   // After each write: (bytes held, whole-resource size or 0 when unknown).
   std::function<void(size_t bytes, size_t total)> progress;
+  // Called before a response body is written. Returning false stops safely.
+  std::function<bool(std::string_view url, std::string_view validator)> response;
 };
 
 struct FetchResult {
@@ -48,7 +52,19 @@ struct FetchResult {
   bool complete = false;  // the full body arrived
   bool stopped = false;   // the sink stopped the transfer (write/rewind returned false)
   bool aborted = false;   // shouldAbort fired
+  std::string validator;   // bounded strong ETag for this representation, if available
 };
+
+// Weak, duplicate, malformed, or unusually long entity tags cannot identify
+// a representation safely. HTTP's opaque-tag permits visible bytes and obs-text.
+inline bool isStrongFetchValidator(std::string_view value) {
+  if (value.size() < 2 || value.size() > 128 || value.front() != '"' || value.back() != '"') return false;
+  for (size_t i = 1; i + 1 < value.size(); ++i) {
+    const auto c = static_cast<unsigned char>(value[i]);
+    if (c < 0x21 || c == '"' || c == 0x7f) return false;
+  }
+  return true;
+}
 
 // scheme://host:port, lowercased, with the scheme's default port made explicit
 // and any userinfo dropped: the unit credentials are scoped to.
@@ -105,11 +121,29 @@ inline FetchResult fetchResumable(const std::string& startUrl, const FetchOption
   static constexpr int kMaxAttempts = 20;
   FetchResult result;
   result.bytes = options.startOffset;
+  if (isStrongFetchValidator(options.validator)) result.validator = options.validator;
+  // A caller resuming a prior invocation must also verify the final response
+  // URL in its response callback; ETags are scoped to a particular resource.
+  if (options.startOffset && (result.validator.empty() || !sink.response)) {
+    result.stopped = true;
+    return result;
+  }
   std::string url = startUrl;
+  std::string resourceUrl;
   const std::string startOrigin = fetchOrigin(startUrl);
   int redirects = 0;
   int stalled = 0;
   for (int attempt = 0; attempt < kMaxAttempts && stalled < kMaxStalled; ++attempt) {
+    // Without a strong validator, appending bytes from a later response can
+    // silently combine two same-sized versions. Start over instead.
+    if (result.bytes > 0 && result.validator.empty()) {
+      if (!sink.rewind || !sink.rewind()) {
+        result.stopped = true;
+        return result;
+      }
+      result.bytes = result.total = 0;
+      resourceUrl.clear();
+    }
     SecureHttpClient http;
     if (!http.begin(url)) {
       result.status = -1;
@@ -118,9 +152,14 @@ inline FetchResult fetchResumable(const std::string& startUrl, const FetchOption
     // Bulk body: keep a full-record TLS buffer for the whole transfer.
     http.setReserveFullRecord(true);
     if (configure) configure(http, fetchOrigin(url) == startOrigin);
+    http.removeHeader("Range");
+    http.removeHeader("If-Range");
     size_t attemptStart = result.bytes;
     const bool resuming = attemptStart > 0;
-    if (resuming) http.addHeader("Range", "bytes=" + std::to_string(attemptStart) + "-");
+    if (resuming) {
+      http.addHeader("Range", "bytes=" + std::to_string(attemptStart) + "-");
+      http.addHeader("If-Range", result.validator);
+    }
 
     bool firstChunk = true;
     bool invalidResponse = false;
@@ -128,9 +167,12 @@ inline FetchResult fetchResumable(const std::string& startUrl, const FetchOption
     const auto beginResponse = [&] {
       firstChunk = false;
       const int status = http.getStatus();
+      const auto* etag = http.getUniqueHeader("etag");
+      const std::string_view responseValidator = etag && isStrongFetchValidator(*etag) ? *etag : std::string_view{};
       if (status == 206) {
         size_t first, last, total;
-        if (!parseFetchContentRange(http.getHeader("content-range"), first, last, total) || first != attemptStart ||
+        if (!resuming || responseValidator != result.validator || (!resourceUrl.empty() && resourceUrl != url) ||
+            !parseFetchContentRange(http.getHeader("content-range"), first, last, total) || first != attemptStart ||
             (result.total != 0 && result.total != total) ||
             (http.hasContentLength() && http.getContentLength() != last - first + 1)) {
           return false;
@@ -146,8 +188,18 @@ inline FetchResult fetchResumable(const std::string& startUrl, const FetchOption
           }
           result.bytes = attemptStart = 0;
         }
+        if (responseValidator.empty())
+          result.validator.clear();
+        else
+          result.validator.assign(responseValidator.data(), responseValidator.size());
+        resourceUrl = url;
         result.total = http.hasContentLength() ? http.getContentLength() : 0;
         responseEnd = result.total;
+      }
+      if (resourceUrl.empty()) resourceUrl = url;
+      if (sink.response && !sink.response(url, result.validator)) {
+        result.stopped = true;
+        return false;
       }
       return true;
     };

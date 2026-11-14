@@ -110,30 +110,77 @@ int main() {
   }
 
   // Drop mid-body, then a 206 continues from the received count.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\n56789"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\n56789"});
   FetchResult r = get("http://a/f", sink());
   assert(r.complete && r.status == 206 && r.bytes == 10 && r.total == 10 && body == "0123456789");
   assert(!sentRange(0, "") && sentRange(1, "bytes=5-") && rewinds == 0);
 
   // Range ignored: the 200 restarts the body, so the sink rewinds first.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n0123456789"});
   r = get("http://a/f", sink());
   assert(r.complete && r.bytes == 10 && body == "0123456789" && rewinds == 1);
 
   // A sink that cannot rewind stops instead of appending a restarted body.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n0123456789"});
   r = get("http://a/f", sink(false));
   assert(r.stopped && !r.complete && body == "01234");
 
   // Continuing an earlier transfer asks for the rest on the first request.
-  reset({"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n456789"});
+  reset({"HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n456789"});
   FetchOptions from4;
   from4.startOffset = 4;
-  r = get("http://a/f", sink(), from4);
+  from4.validator = "\"v1\"";
+  auto externalSink = sink();
+  externalSink.response = [](std::string_view url, std::string_view) { return url == "http://a/f"; };
+  r = get("http://a/f", externalSink, from4);
   assert(r.complete && r.bytes == 10 && r.total == 10 && body == "456789" && sentRange(0, "bytes=4-"));
+  assert(FakeNet::requests()[0].find("If-Range: \"v1\"") != std::string::npos);
+
+  // Caller-supplied range headers cannot override the fetcher's validation.
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\n56789"});
+  r = freeink::fetchResumable("http://a/f", {}, [](freeink::SecureHttpClient& h, bool) {
+    h.addHeader("range", "bytes=99-");
+    h.addHeader("IF-RANGE", "\"wrong\"");
+  }, sink());
+  assert(r.complete && body == "0123456789");
+  assert(FakeNet::requests()[0].find("bytes=99-") == std::string::npos);
+  assert(FakeNet::requests()[1].find("If-Range: \"v1\"") != std::string::npos);
+  assert(FakeNet::requests()[1].find("wrong") == std::string::npos);
+
+  // A different or missing strong ETag must never be appended, even when the
+  // resource size is unchanged. Weak tags cannot identify a representation.
+  for (const char* tag : {"ETag: \"v2\"\r\n", "", "ETag: W/\"v1\"\r\n",
+                          "ETag: \"v1\"\r\nETag: \"v1\"\r\n"}) {
+    const std::string response = std::string("HTTP/1.1 206 Partial Content\r\n") + tag +
+                                 "Content-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\nXXXXX";
+    reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234", response.c_str()});
+    r = get("http://a/f", sink());
+    assert(!r.complete && body == "01234");
+  }
+
+  // With no strong validator, retry a full GET after rewinding, never append.
+  for (const char* tag : {"", "ETag: W/\"v1\"\r\n"}) {
+    const std::string first = std::string("HTTP/1.1 200 OK\r\n") + tag + "Content-Length: 10\r\n\r\n01234";
+    reset({first.c_str(), "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcdefghij"});
+    r = get("http://a/f", sink());
+    assert(r.complete && body == "abcdefghij" && rewinds == 1 && !sentRange(1, "bytes=5-"));
+  }
+  reset({"HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n456789"});
+  from4.validator.clear();
+  r = get("http://a/f", sink(false), from4);
+  assert(r.stopped && !r.complete && FakeNet::requests().empty());
+
+  // ETags are scoped to a representation URL: a redirect to a different
+  // resource cannot resume with the same tag and matching length.
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\n\r\nXXXXX"});
+  r = get("http://a/f", sink());
+  assert(!r.complete && body == "01234");
 
   // Redirects are followed, and redirectToHttp steps an https target down.
   reset({"HTTP/1.1 302 Found\r\nLocation: https://b/g\r\nContent-Length: 3\r\n\r\nxyz",
@@ -165,18 +212,18 @@ int main() {
   assert(r.status == 404 && !r.complete && body.empty() && FakeNet::requests().size() == 1);
 
   // Consecutive zero-progress attempts give up after maxStalled.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n23456789"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 2-9/10\r\nContent-Length: 8\r\n\r\n23456789"});
   r = get("http://a/f", sink());
   assert(!r.complete && r.bytes == 2 && FakeNet::requests().size() == 4);
 
   // A complete partial response is not necessarily the whole resource.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-7/10\r\nContent-Length: 3\r\n\r\n567",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-9/10\r\nContent-Length: 2\r\n\r\n89"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-7/10\r\nContent-Length: 3\r\n\r\n567",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 8-9/10\r\nContent-Length: 2\r\n\r\n89"});
   r = get("http://a/f", sink());
   assert(r.complete && r.bytes == 10 && body == "0123456789" && sentRange(2, "bytes=8-"));
 
@@ -185,37 +232,37 @@ int main() {
        {"", "bytes 0-4/10", "bytes 6-9/10", "bytes 5-9/11", "bytes 5-8/10", "bytes 5-9/*", "bytes 5-9/9",
         "bytes 9-5/10", "bytes -5-9/10", "bytes 5-9/18446744073709551616", "bytes 5-9/10junk"}) {
     const std::string response =
-        std::string("HTTP/1.1 206 Partial Content\r\nContent-Range: ") + range + "\r\nContent-Length: 5\r\n\r\n56789";
-    reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234", response.c_str()});
+        std::string("HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: ") + range + "\r\nContent-Length: 5\r\n\r\n56789";
+    reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234", response.c_str()});
     r = get("http://a/f", sink());
     assert(!r.complete && r.bytes == 5 && body == "01234");
   }
 
   // Reaching the end of a short range must not hide a later failure.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-7/10\r\nContent-Length: 3\r\n\r\n567",
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-7/10\r\nContent-Length: 3\r\n\r\n567",
          "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"});
   r = get("http://a/f", sink());
   assert(!r.complete && r.bytes == 8 && r.total == 10);
 
   // Chunked 206 bodies must agree with the advertised interval too.
   for (const char* chunked : {"3\r\n567\r\n0\r\n\r\n", "6\r\n567890\r\n0\r\n\r\n"}) {
-    const std::string response = std::string("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\n") +
+    const std::string response = std::string("HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 5-9/10\r\n") +
                                  "Transfer-Encoding: chunked\r\n\r\n" + chunked;
-    reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234", response.c_str()});
+    reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234", response.c_str()});
     r = get("http://a/f", sink());
     assert(!r.complete);
   }
 
   // A restarted resource can change size, including becoming empty.
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"});
   r = get("http://a/f", sink());
   assert(r.complete && r.bytes == 3 && r.total == 3 && body == "abc" && rewinds == 1);
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"});
   r = get("http://a/f", sink());
   assert(r.complete && r.bytes == 0 && r.total == 0 && body.empty() && rewinds == 1);
-  reset({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
-         "HTTP/1.1 206 Partial Content\r\nContent-Length: 0\r\n\r\n"});
+  reset({"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n01234",
+         "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Length: 0\r\n\r\n"});
   r = get("http://a/f", sink());
   assert(!r.complete && r.bytes == 5);
 
