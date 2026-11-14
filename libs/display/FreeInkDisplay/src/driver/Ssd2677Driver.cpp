@@ -84,10 +84,10 @@ constexpr uint16_t LUT_LEN = 535;
 // 8 pixels of old + new -> two bytes of 2-bit pixels, old in the high bit,
 // MSB-first (stock FUN_422869b4).
 inline void packPixels(uint8_t oldByte, uint8_t newByte, uint8_t* out) {
-  uint16_t v = 0;
-  for (int i = 7; i >= 0; --i) v = static_cast<uint16_t>((v << 2) | (((oldByte >> i) & 1) << 1) | ((newByte >> i) & 1));
-  out[0] = static_cast<uint8_t>(v >> 8);
-  out[1] = static_cast<uint8_t>(v);
+  static constexpr uint8_t spread[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+                                       0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
+  out[0] = static_cast<uint8_t>((spread[oldByte >> 4] << 1) | spread[newByte >> 4]);
+  out[1] = static_cast<uint8_t>((spread[oldByte & 0x0F] << 1) | spread[newByte & 0x0F]);
 }
 
 }  // namespace
@@ -115,7 +115,8 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   }
   bus.waitBusy(" SSD2677 reset");
   const InitCmd* list = isSticky() ? kStickyInit : kPiccoInit;
-  const size_t count = isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
+  const size_t count =
+      isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
   for (size_t i = 0; i < count; ++i) {
     const InitCmd& c = list[i];
     bus.cmd(c.cmd);

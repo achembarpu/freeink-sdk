@@ -133,6 +133,26 @@ int main(int argc, char** argv) {
     auto& s = static_cast<Ssd2677Driver&>(ssd2677Driver());
     assert(s.busyPolarity() == BusyPolarity::ActiveLow);
     EpdBus bus;
+    // Check every old/new byte pair through the actual packed display transfer.
+    Bytes hi(48000), lo(48000);
+    for (unsigned base = 0; base < 65536; base += hi.size()) {
+      const unsigned count = std::min<unsigned>(hi.size(), 65536 - base);
+      for (unsigned i = 0; i < count; ++i) {
+        hi[i] = (base + i) >> 8;
+        lo[i] = (base + i) & 0xFF;
+      }
+      bus.clear();
+      s.sendPacked(bus, hi.data(), lo.data());
+      const auto& packed = bus.writes.back().bytes;
+      assert(packed.size() == hi.size() * 2);
+      for (unsigned i = 0; i < count; ++i) {
+        uint16_t expected = 0;
+        for (int bit = 7; bit >= 0; --bit)
+          expected = (expected << 2) | (((hi[i] >> bit) & 1) << 1) | ((lo[i] >> bit) & 1);
+        assert(packed[2 * i] == (expected >> 8) && packed[2 * i + 1] == (expected & 0xFF));
+      }
+    }
+    bus.clear();
     s.begin(bus);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     // Picco's final init command has no per-command wait: keep the final
