@@ -422,7 +422,7 @@ String SDCardManager::readFile(const char* path) {
   }
 
   FsFile f;
-  if (!openFileForReadWithBackup(path, f)) {
+  if (!openFileForRead("SD", path, f)) {
     return {""};
   }
 
@@ -461,7 +461,7 @@ bool SDCardManager::readFileToStream(const char* path, Print& out, const size_t 
   }
 
   FsFile f;
-  if (!openFileForReadWithBackup(path, f)) {
+  if (!openFileForRead("SD", path, f)) {
     return false;
   }
 
@@ -532,7 +532,7 @@ size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const siz
   }
 
   FsFile f;
-  if (!openFileForReadWithBackup(path, f)) {
+  if (!openFileForRead("SD", path, f)) {
     buffer[0] = '\0';
     return 0;
   }
@@ -557,37 +557,11 @@ size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const siz
   return total;
 }
 
-bool SDCardManager::recoverWrittenFile(const char* path) {
-  if (!initialized || !path) return false;
-  const String backup = String(path) + ".bak";
-  if (backup.length() != strlen(path) + 4) return false;
-  if (!vol().exists(backup.c_str())) return true;
-  if ((vol().exists(path) && !vol().remove(path)) || !vol().rename(backup.c_str(), path)) {
-    if (Serial) Serial.printf("[%lu] [SD] Could not recover saved file: %s\n", millis(), path);
-    return false;
-  }
-  return true;
-}
-
 bool SDCardManager::replaceFile(const char* tmpPath, const char* path) {
-  if (!recoverWrittenFile(path)) return false;
-  const String backup = String(path) + ".bak";
-  if (backup.length() != strlen(path) + 4) return false;
-  const bool previous = vol().exists(path);
-  if (previous && !vol().rename(path, backup.c_str())) return false;
-  if (!vol().rename(tmpPath, path)) {
-    if (previous) recoverWrittenFile(path);
-    return false;
-  }
-  if (previous && !vol().remove(backup.c_str())) {
-    recoverWrittenFile(path);
-    return false;
-  }
-  return true;
+  return (!vol().exists(path) || vol().remove(path)) && vol().rename(tmpPath, path);
 }
 
 bool SDCardManager::writeFile(const char* path, const String& content) {
-  if (!recoverWrittenFile(path)) return false;
   const String tmp = String(path) + ".tmp";
   if (tmp.length() != strlen(path) + 4) return false;
   FsFile f;
@@ -644,21 +618,6 @@ bool SDCardManager::openFileForRead(const char* moduleName, const char* path, Fs
     return false;
   }
   return true;
-}
-
-bool SDCardManager::openFileForReadWithBackup(const char* path, FsFile& file) {
-  if (!path) return false;
-  file = vol().open(path, O_RDONLY);
-  if (file) return true;
-  if (!vol().exists(path)) {
-    const String backup = String(path) + ".bak";
-    if (backup.length() == strlen(path) + 4) {
-      file = vol().open(backup.c_str(), O_RDONLY);
-      if (file) return true;
-    }
-  }
-  if (Serial) Serial.printf("[%lu] [SD] Failed to open file for reading: %s\n", millis(), path);
-  return false;
 }
 
 bool SDCardManager::openFileForRead(const char* moduleName, const std::string& path, FsFile& file) {
