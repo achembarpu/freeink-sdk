@@ -458,7 +458,11 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
   _textLut = _cfg.textAaLut;
   if (!_textLut && (x4Pro || BoardConfig::isX4Classic())) _textLut = kX4ProTextSsd1677;
+#if FREEINK_DEVICE_PICCO
+  _textAa.allocate(_readerRefresh && _textLut != nullptr, _wb, _h);
+#else
   _textAa.allocate(_textLut != nullptr, _wb, _h);
+#endif
   _textAa.setHoldGray(BoardConfig::isX4Classic());
 #if FREEINK_SSD1677_STOCK_TURNS
   _stockTextPages = x4Pro && !_cfg.textAaLut;
