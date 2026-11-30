@@ -144,7 +144,8 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   }
   bus.waitBusy(" SSD2677 reset");
   const InitCmd* list = isSticky() ? kStickyInit : kPiccoInit;
-  const size_t count = isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
+  const size_t count =
+      isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
   for (size_t i = 0; i < count; ++i) {
     const InitCmd& c = list[i];
     bus.cmd(c.cmd);
@@ -178,7 +179,11 @@ void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
 void Ssd2677Driver::begin(EpdBus& bus) {
   initPanel(bus);
   const PanelGeometry g = geometry();
+#if FREEINK_DEVICE_PICCO
+  _textAa.allocate(_readerRefresh, g.widthBytes, g.height);
+#else
   _textAa.allocate(true, g.widthBytes, g.height);
+#endif
 
   _needsInitialFull = true;
   _glassUnknown = true;

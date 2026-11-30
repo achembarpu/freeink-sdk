@@ -429,7 +429,11 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   _textLut = _cfg.textAaLut;
   if (!_textLut && (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()))
     _textLut = kX4ProTextSsd1677;
+#if FREEINK_DEVICE_PICCO
+  _textAa.allocate(_readerRefresh && _textLut != nullptr, _wb, _h);
+#else
   _textAa.allocate(_textLut != nullptr, _wb, _h);
+#endif
   bus.reset();
   initController(bus);
 #if FREEINK_DEVICE_PICCO
