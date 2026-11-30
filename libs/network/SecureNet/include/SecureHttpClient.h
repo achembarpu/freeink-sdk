@@ -43,6 +43,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -133,12 +134,26 @@ class SecureHttpClient {
   bool connect(const AbortCallback& shouldAbort = nullptr) { return ensureConnected(shouldAbort); }
 
   void addHeader(const std::string& name, const std::string& value) {
+    if (name.empty() || name.find_first_of(":\r\n") != std::string::npos ||
+        value.find_first_of("\r\n") != std::string::npos) return;
     // Sized once: chained operator+ grows the string by doubling, so a few-KB
     // cookie would take twice its size from the block the TLS handshake needs.
     std::string line;
     line.reserve(name.size() + value.size() + 4);
     line.append(name).append(": ").append(value).append("\r\n");
     _headers.push_back(std::move(line));
+  }
+
+  // Fetch owns Range and If-Range; discard caller copies before setting them.
+  void removeHeader(std::string_view name) {
+    _headers.erase(std::remove_if(_headers.begin(), _headers.end(), [&](const std::string& line) {
+                     if (line.size() <= name.size() || line[name.size()] != ':') return false;
+                     for (size_t i = 0; i < name.size(); ++i)
+                       if (std::tolower(static_cast<unsigned char>(line[i])) !=
+                           std::tolower(static_cast<unsigned char>(name[i]))) return false;
+                     return true;
+                   }),
+                   _headers.end());
   }
 
   int GET() { return sendRequest("GET", nullptr, 0); }

@@ -3,7 +3,7 @@
 #include <string_view>
 #include <utility>
 
-#include "FetchOrigin.h"
+#include "../../SecureNet/include/FetchOrigin.h"
 #include "OpdsAuthDoc.h"
 #include "OpdsImplicitAuth.h"
 #include "OpdsLog.h"
@@ -150,6 +150,9 @@ OpdsClient::FetchStatus OpdsClient::fetchFeed(const std::string& url, OpdsFeedPa
       }
       return credentialsMissingFlag ? FetchStatus::CredentialsMissing : FetchStatus::AuthFailed;
     }
+    // A failed HTTP response can have no feed body at all. Preserve parser
+    // errors when parsing itself stopped an otherwise successful response.
+    if (!res.ok && (res.status < 200 || res.status >= 300)) return FetchStatus::FetchFailed;
     if (parser.error()) return FetchStatus::ParseFailed;
     if (!res.ok) return FetchStatus::FetchFailed;
     return FetchStatus::Ok;
@@ -174,7 +177,8 @@ bool OpdsClient::resolveIndirect(const std::string& docUrl, std::string& outDown
   doc.reserve(4096);
   const bool fetched = http.get(docUrl, currentAuth(docUrl), nullptr, nullptr, false,
                                 [&doc](const uint8_t* data, const size_t len) {
-                                  const size_t room = doc.size() < MAX_PUB_DOC_BYTES ? MAX_PUB_DOC_BYTES - doc.size() : 0;
+                                  const size_t room =
+                                      doc.size() < MAX_PUB_DOC_BYTES ? MAX_PUB_DOC_BYTES - doc.size() : 0;
                                   doc.append(reinterpret_cast<const char*>(data), len < room ? len : room);
                                   return true;
                                 })
