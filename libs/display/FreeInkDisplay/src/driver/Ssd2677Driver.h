@@ -42,7 +42,15 @@ class Ssd2677Driver : public PanelDriver {
   }
   PanelGeometry geometry() const override;
 
-  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setReaderRefresh(bool reading) override {
+    _readerRefresh = reading;
+#if FREEINK_DEVICE_PICCO
+    if (reading && !_textAa.ready()) {
+      const auto g = geometry();
+      _textAa.allocate(true, g.widthBytes, g.height);
+    }
+#endif
+  }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
   // BOOX 2959 runs the reader AA overlay after inverted pages too.
   bool grayscaleWhileInverted() const override { return BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }

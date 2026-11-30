@@ -127,7 +127,12 @@ class Ssd1677Driver : public PanelDriver {
     _absoluteInput = false;
   }
   void setBackgroundHint(bool dark) override { _darkBackground = dark; }
-  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setReaderRefresh(bool reading) override {
+    _readerRefresh = reading;
+#if FREEINK_DEVICE_PICCO
+    if (reading && _textLut && !_textAa.ready()) _textAa.allocate(true, _wb, _h);
+#endif
+  }
   bool grayscaleWhileInverted() const override;
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
 

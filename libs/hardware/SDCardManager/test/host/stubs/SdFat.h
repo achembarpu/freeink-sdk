@@ -139,6 +139,7 @@ class FsFile {
 
 class FsVolume {
  public:
+  uint8_t fatType() const { return 32; }
   bool begin(FsBlockDeviceInterface* device) {
     if (fakeSd::volumeBeginFails && fakeSd::blockReadFails) {
       uint8_t sector[512];
