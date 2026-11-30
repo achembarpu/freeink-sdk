@@ -229,18 +229,17 @@ and OPDS documents, rejected credentials, OAuth login/refresh (including after
 a rejected first Basic), and cross-origin challenge rejection. Device
 tests must still verify the consumer's download retry, cancellation, and heap.
 
-## SD save recovery and USB Drive
+## SD writes and USB Drive
 
 ```sh
 sh libs/hardware/SDCardManager/test/host/run.sh
 sh libs/hardware/UsbMassStorage/test/host/run.sh
 ```
 
-The SD suite interrupts every save mutation and injects short writes, failed
-sync/close, failed publication and failed recovery. It checks the previous
-contents, unrelated files and successful retry. Its in-memory filesystem models
-individual operations, so power interruption inside FAT sector updates still
-requires device validation.
+The SD suite checks short writes, failed sync and close, exact-path reads, and
+preservation of unrelated `.bak` files. FAT replacement still removes the old
+name before renaming the temporary. A power cut in that window can leave the
+saved file missing; the suite does not establish interrupted-save recovery.
 
 The USB suite runs production callbacks with a model card and USB stack. It
 checks partial-sector writes and one multi-sector device call plus one checked
